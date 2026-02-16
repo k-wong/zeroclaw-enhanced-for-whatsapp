@@ -59,7 +59,8 @@ pub async fn run(
     } else {
         None
     };
-    let _tools = tools::all_tools(&security, mem.clone(), composio_key, &config.browser);
+    let tools = tools::all_tools(&security, mem.clone(), composio_key, &config.browser, &config.http_tool, &config);
+    let tool_executor = tools::ToolExecutor::new(tools, security.clone());
 
     // ── Resolve provider ─────────────────────────────────────────
     let provider_name = provider_override
@@ -77,6 +78,10 @@ pub async fn run(
         config.api_key.as_deref(),
         &config.reliability,
     )?;
+    let provider: Arc<dyn Provider> = Arc::from(provider);
+
+    // Create tool-aware agent
+    let agent = crate::agent::ToolAwareAgent::new(provider.clone(), tool_executor, 10);
 
     observer.record_event(&ObserverEvent::AgentStart {
         provider: provider_name.to_string(),
@@ -143,9 +148,7 @@ pub async fn run(
             format!("{context}{msg}")
         };
 
-        let response = provider
-            .chat_with_system(Some(&system_prompt), &enriched, model_name, temperature)
-            .await?;
+        let response = agent.run(&enriched, &system_prompt, model_name, temperature).await?;
         println!("{response}");
 
         // Auto-save assistant response to daily log
@@ -187,9 +190,7 @@ pub async fn run(
                 format!("{context}{}", msg.content)
             };
 
-            let response = provider
-                .chat_with_system(Some(&system_prompt), &enriched, model_name, temperature)
-                .await?;
+            let response = agent.run(&enriched, &system_prompt, model_name, temperature).await?;
             println!("\n{response}\n");
 
             if config.memory.auto_save {

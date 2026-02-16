@@ -1,7 +1,10 @@
 pub mod browser_open;
 pub mod composio;
+pub mod cron;
+pub mod executor;
 pub mod file_read;
 pub mod file_write;
+pub mod http_get;
 pub mod memory_forget;
 pub mod memory_recall;
 pub mod memory_store;
@@ -10,8 +13,11 @@ pub mod traits;
 
 pub use browser_open::BrowserOpenTool;
 pub use composio::ComposioTool;
+pub use cron::CronTool;
+pub use executor::{ToolExecutionResult, ToolExecutor};
 pub use file_read::FileReadTool;
 pub use file_write::FileWriteTool;
+pub use http_get::HttpGetTool;
 pub use memory_forget::MemoryForgetTool;
 pub use memory_recall::MemoryRecallTool;
 pub use memory_store::MemoryStoreTool;
@@ -39,6 +45,8 @@ pub fn all_tools(
     memory: Arc<dyn Memory>,
     composio_key: Option<&str>,
     browser_config: &crate::config::BrowserConfig,
+    http_config: &crate::config::HttpToolConfig,
+    config: &crate::config::Config,
 ) -> Vec<Box<dyn Tool>> {
     let mut tools: Vec<Box<dyn Tool>> = vec![
         Box::new(ShellTool::new(security.clone())),
@@ -47,12 +55,21 @@ pub fn all_tools(
         Box::new(MemoryStoreTool::new(memory.clone())),
         Box::new(MemoryRecallTool::new(memory.clone())),
         Box::new(MemoryForgetTool::new(memory)),
+        Box::new(CronTool::new(config.clone())),
     ];
 
     if browser_config.enabled {
         tools.push(Box::new(BrowserOpenTool::new(
             security.clone(),
             browser_config.allowed_domains.clone(),
+        )));
+    }
+
+    if http_config.enabled {
+        tools.push(Box::new(HttpGetTool::new(
+            security.clone(),
+            http_config.allowed_domains.clone(),
+            http_config.allow_http,
         )));
     }
 
@@ -68,8 +85,16 @@ pub fn all_tools(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{BrowserConfig, MemoryConfig};
+    use crate::config::{BrowserConfig, HttpToolConfig, MemoryConfig};
     use tempfile::TempDir;
+
+    fn test_config(tmp: &TempDir) -> crate::config::Config {
+        let mut config = crate::config::Config::default();
+        config.workspace_dir = tmp.path().join("workspace");
+        config.config_path = tmp.path().join("config.toml");
+        std::fs::create_dir_all(&config.workspace_dir).unwrap();
+        config
+    }
 
     #[test]
     fn default_tools_has_three() {
@@ -81,6 +106,7 @@ mod tests {
     #[test]
     fn all_tools_excludes_browser_when_disabled() {
         let tmp = TempDir::new().unwrap();
+        let config = test_config(&tmp);
         let security = Arc::new(SecurityPolicy::default());
         let mem_cfg = MemoryConfig {
             backend: "markdown".into(),
@@ -94,7 +120,9 @@ mod tests {
             allowed_domains: vec!["example.com".into()],
         };
 
-        let tools = all_tools(&security, mem, None, &browser);
+        let http_tool = HttpToolConfig::default();
+
+        let tools = all_tools(&security, mem, None, &browser, &http_tool, &config);
         let names: Vec<&str> = tools.iter().map(|t| t.name()).collect();
         assert!(!names.contains(&"browser_open"));
     }
@@ -102,6 +130,7 @@ mod tests {
     #[test]
     fn all_tools_includes_browser_when_enabled() {
         let tmp = TempDir::new().unwrap();
+        let config = test_config(&tmp);
         let security = Arc::new(SecurityPolicy::default());
         let mem_cfg = MemoryConfig {
             backend: "markdown".into(),
@@ -115,7 +144,9 @@ mod tests {
             allowed_domains: vec!["example.com".into()],
         };
 
-        let tools = all_tools(&security, mem, None, &browser);
+        let http_tool = HttpToolConfig::default();
+
+        let tools = all_tools(&security, mem, None, &browser, &http_tool, &config);
         let names: Vec<&str> = tools.iter().map(|t| t.name()).collect();
         assert!(names.contains(&"browser_open"));
     }

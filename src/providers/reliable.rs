@@ -1,4 +1,5 @@
-use super::Provider;
+use super::{ChatResponse, Message, Provider};
+use crate::tools::ToolSpec;
 use async_trait::async_trait;
 use std::time::Duration;
 
@@ -77,6 +78,65 @@ impl Provider for ReliableProvider {
         }
 
         anyhow::bail!("All providers failed. Attempts:\n{}", failures.join("\n"))
+    }
+
+    async fn chat_with_tools(
+        &self,
+        messages: &[Message],
+        tools: &[ToolSpec],
+        model: &str,
+        temperature: f64,
+    ) -> anyhow::Result<ChatResponse> {
+        let mut failures = Vec::new();
+
+        for (provider_name, provider) in &self.providers {
+            let mut backoff_ms = self.base_backoff_ms;
+
+            for attempt in 0..=self.max_retries {
+                match provider
+                    .chat_with_tools(messages, tools, model, temperature)
+                    .await
+                {
+                    Ok(resp) => {
+                        if attempt > 0 {
+                            tracing::info!(
+                                provider = provider_name,
+                                attempt,
+                                "Provider recovered after retries (tool calling)"
+                            );
+                        }
+                        return Ok(resp);
+                    }
+                    Err(e) => {
+                        failures.push(format!(
+                            "{provider_name} attempt {}/{}: {e}",
+                            attempt + 1,
+                            self.max_retries + 1
+                        ));
+
+                        if attempt < self.max_retries {
+                            tracing::warn!(
+                                provider = provider_name,
+                                attempt = attempt + 1,
+                                max_retries = self.max_retries,
+                                "Provider call failed (tool calling), retrying"
+                            );
+                            tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                            backoff_ms = (backoff_ms.saturating_mul(2)).min(10_000);
+                        }
+                    }
+                }
+            }
+
+            tracing::warn!(provider = provider_name, "Switching to fallback provider (tool calling)");
+        }
+
+        anyhow::bail!("All providers failed (tool calling). Attempts:\n{}", failures.join("\n"))
+    }
+
+    fn supports_tools(&self) -> bool {
+        // ReliableProvider supports tools if at least one of its wrapped providers does
+        self.providers.iter().any(|(_, p)| p.supports_tools())
     }
 }
 

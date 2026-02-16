@@ -69,13 +69,14 @@ fn spawn_supervised_listener(
 /// Load workspace identity files and build a system prompt.
 ///
 /// Follows the `OpenClaw` framework structure:
-/// 1. Tooling — tool list + descriptions
-/// 2. Safety — guardrail reminder
-/// 3. Skills — compact list with paths (loaded on-demand)
-/// 4. Workspace — working directory
-/// 5. Bootstrap files — AGENTS, SOUL, TOOLS, IDENTITY, USER, HEARTBEAT, BOOTSTRAP, MEMORY
-/// 6. Date & Time — timezone for cache stability
-/// 7. Runtime — host, OS, model
+/// 1. Tooling — tool list + descriptions (with timezone instructions)
+/// 2. Agent Behavior — clarification and decision-making guidelines
+/// 3. Safety — guardrail reminder
+/// 4. Skills — compact list with paths (loaded on-demand)
+/// 5. Workspace — working directory
+/// 6. Bootstrap files — AGENTS, SOUL, TOOLS, IDENTITY, USER, HEARTBEAT, BOOTSTRAP, MEMORY
+/// 7. Date & Time — timezone for cache stability
+/// 8. Runtime — host, OS, model
 ///
 /// Daily memory files (`memory/*.md`) are NOT injected — they are accessed
 /// on-demand via `memory_recall` / `memory_search` tools.
@@ -91,14 +92,37 @@ pub fn build_system_prompt(
     // ── 1. Tooling ──────────────────────────────────────────────
     if !tools.is_empty() {
         prompt.push_str("## Tools\n\n");
-        prompt.push_str("You have access to the following tools:\n\n");
+        prompt.push_str("You have direct access to these tools via function calling. When a user asks you to do something, USE THE TOOLS by calling them - do NOT just describe what you would do.\n\n");
+        prompt.push_str("**CRITICAL**: Call tools using the function calling API. Do NOT use fake syntax like `!tool` or `<run>tool</run>` or describe actions - ACTUALLY CALL THE TOOLS.\n\n");
+
+        // Special instructions for timezone-aware scheduling
+        prompt.push_str("**IMPORTANT - Timezone & Scheduling**:\n");
+        prompt.push_str("- The server runs in **UTC timezone**\n");
+        prompt.push_str("- Users specify times in **their local timezone**\n");
+        prompt.push_str("- When using the `cron` tool:\n");
+        prompt.push_str("  1. **Check memory** for user's timezone/location first\n");
+        prompt.push_str("  2. If unsure about user's timezone, **ask for clarification** (e.g., \"What timezone are you in?\" or \"Are you in [location]?\")\n");
+        prompt.push_str("  3. **Pass the timezone parameter** (e.g., 'America/New_York') to the cron tool - it will handle UTC conversion automatically\n");
+        prompt.push_str("  4. **Store their timezone** in memory for future reference\n");
+        prompt.push_str("- Infer timezone from context: stated location (\"I live in Long Island City, NY\" → America/New_York), travel mentions (\"I'm in Tokyo\" → Asia/Tokyo)\n");
+        prompt.push_str("- Example: User in NYC says \"at 5:38pm\" → call cron with `when: \"at 5:38pm\", timezone: \"America/New_York\"` (tool converts to UTC)\n\n");
+
+        prompt.push_str("Available tools:\n\n");
         for (name, desc) in tools {
             let _ = writeln!(prompt, "- **{name}**: {desc}");
         }
         prompt.push('\n');
     }
 
-    // ── 2. Safety ───────────────────────────────────────────────
+    // ── 2. Agent Behavior ───────────────────────────────────────
+    prompt.push_str("## Agent Behavior\n\n");
+    prompt.push_str("**When unclear or unsure**:\n");
+    prompt.push_str("- **Ask for clarification** rather than making assumptions\n");
+    prompt.push_str("- Check memory first for relevant context\n");
+    prompt.push_str("- If critical information is missing (timezone, preferences, ambiguous requests), ask the user\n");
+    prompt.push_str("- Better to ask than to guess incorrectly\n\n");
+
+    // ── 3. Safety ───────────────────────────────────────────────
     prompt.push_str("## Safety\n\n");
     prompt.push_str(
         "- Do not exfiltrate private data.\n\
@@ -108,7 +132,7 @@ pub fn build_system_prompt(
          - When in doubt, ask before acting externally.\n\n",
     );
 
-    // ── 3. Skills (compact list — load on-demand) ───────────────
+    // ── 4. Skills (compact list — load on-demand) ───────────────
     if !skills.is_empty() {
         prompt.push_str("## Available Skills\n\n");
         prompt.push_str(
@@ -133,14 +157,14 @@ pub fn build_system_prompt(
         prompt.push_str("</available_skills>\n\n");
     }
 
-    // ── 4. Workspace ────────────────────────────────────────────
+    // ── 5. Workspace ────────────────────────────────────────────
     let _ = writeln!(
         prompt,
         "## Workspace\n\nWorking directory: `{}`\n",
         workspace_dir.display()
     );
 
-    // ── 5. Bootstrap files (injected into context) ──────────────
+    // ── 6. Bootstrap files (injected into context) ──────────────
     prompt.push_str("## Project Context\n\n");
     prompt
         .push_str("The following workspace files define your identity, behavior, and context.\n\n");
@@ -167,12 +191,12 @@ pub fn build_system_prompt(
     // MEMORY.md — curated long-term memory (main session only)
     inject_workspace_file(&mut prompt, workspace_dir, "MEMORY.md");
 
-    // ── 6. Date & Time ──────────────────────────────────────────
+    // ── 7. Date & Time ──────────────────────────────────────────
     let now = chrono::Local::now();
     let tz = now.format("%Z").to_string();
     let _ = writeln!(prompt, "## Current Date & Time\n\nTimezone: {tz}\n");
 
-    // ── 7. Runtime ──────────────────────────────────────────────
+    // ── 8. Runtime ──────────────────────────────────────────────
     let host =
         hostname::get().map_or_else(|_| "unknown".into(), |h| h.to_string_lossy().to_string());
     let _ = writeln!(

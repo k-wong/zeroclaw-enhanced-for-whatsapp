@@ -432,4 +432,49 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Implement a trait, submit a PR:
 
 ---
 
+## What's New in This Fork
+
+This fork extends the original ZeroClaw with production-ready enhancements:
+
+### 🤖 **Agentic Tool Loop**
+- **Iterative tool calling** — Agent can chain multiple tools to complete complex tasks autonomously
+- **Provider-agnostic tool formats** — Automatic translation between OpenAI and Anthropic tool schemas
+- **Smart fallback** — Gracefully degrades to simple chat when tools aren't supported
+
+### ⏰ **Reminders & Scheduled Tasks**
+- **Natural language scheduling** — "in 5 minutes", "tomorrow at 9am", "every day at 8am"
+- **Two task types:**
+  - `reminder` — Simple message delivery via `/send` endpoint
+  - `agent_task` — Complex work requiring full agent capabilities (web scraping, API calls, etc.)
+- **Multi-channel delivery** — WhatsApp, Telegram, Discord, Slack (WhatsApp fully implemented)
+- **Timezone-aware** — Proper UTC conversion for absolute times
+- **Gateway endpoints:** `POST /send` (simple messages), `POST /agent-task` (complex tasks)
+
+### 🌐 **HTTP GET Tool**
+- **Fetch data from web APIs** — Weather, GitHub releases, RSS feeds, public JSON/XML endpoints
+- **Security-first:**
+  - HTTPS-only by default (configurable)
+  - Domain allowlist (`allowed_domains = ["*"]` or specific domains)
+  - Blocks localhost/private IPs (127.0.0.1, 192.168.x.x, etc.)
+  - 30-second timeout and rate limiting
+- **Custom headers** — Pass `Accept`, `User-Agent`, etc. for API compatibility
+
+### 🔒 **Security Hardening**
+- **Fixed weak pairing codes** — Cryptographically secure 6-digit codes
+- **Replaced XOR cipher** — Proper AES-GCM encryption for secrets
+- **Shell injection protection** — Safe command escaping in cron scheduler
+- **Non-root Docker** — Containers run as unprivileged user
+- **Enhanced cron security** — Command validation and sanitization
+
+### 🪟 **Cross-Platform Improvements**
+- **Windows support** — Skills symlinks and secret key permissions work on Windows
+- **Platform-specific permissions** — Automatically handles Unix vs. Windows file perms
+
+### 📚 **Documentation**
+- [REMINDERS_IMPLEMENTATION.md](REMINDERS_IMPLEMENTATION.md) — Full reminder system architecture and API reference
+- [HTTP_TOOL_USAGE.md](HTTP_TOOL_USAGE.md) — HTTP tool setup and examples
+- [CLAUDE.md](CLAUDE.md) — Project context for Claude Code
+
+---
+
 **ZeroClaw** — Zero overhead. Zero compromise. Deploy anywhere. Swap anything. 🦀

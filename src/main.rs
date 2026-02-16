@@ -199,6 +199,51 @@ enum CronCommands {
     },
 }
 
+fn handle_cron_command(command: CronCommands, config: Config) -> anyhow::Result<()> {
+    match command {
+        CronCommands::List => {
+            let jobs = cron::list_jobs(&config)?;
+            if jobs.is_empty() {
+                println!("No scheduled tasks yet.");
+                println!("\nUsage:");
+                println!("  zeroclaw cron add '0 9 * * *' 'agent -m \"Good morning!\"'");
+                return Ok(());
+            }
+
+            println!("🕒 Scheduled jobs ({}):", jobs.len());
+            for job in jobs {
+                let last_run = job
+                    .last_run
+                    .map(|d| d.to_rfc3339())
+                    .unwrap_or_else(|| "never".into());
+                let last_status = job.last_status.unwrap_or_else(|| "n/a".into());
+                println!(
+                    "- {} | {} | next={} | last={} ({})\n    cmd: {}",
+                    job.id,
+                    job.expression,
+                    job.next_run.to_rfc3339(),
+                    last_run,
+                    last_status,
+                    job.command
+                );
+            }
+            Ok(())
+        }
+        CronCommands::Add {
+            expression,
+            command,
+        } => {
+            let job = cron::add_job(&config, &expression, &command)?;
+            println!("✅ Added cron job {}", job.id);
+            println!("  Expr: {}", job.expression);
+            println!("  Next: {}", job.next_run.to_rfc3339());
+            println!("  Cmd : {}", job.command);
+            Ok(())
+        }
+        CronCommands::Remove { id } => cron::remove_job(&config, &id),
+    }
+}
+
 #[derive(Subcommand, Debug)]
 enum ChannelCommands {
     /// List configured channels
@@ -387,7 +432,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
 
-        Commands::Cron { cron_command } => cron::handle_command(cron_command, config),
+        Commands::Cron { cron_command } => handle_cron_command(cron_command, config),
 
         Commands::Service { service_command } => service::handle_command(service_command, &config),
 

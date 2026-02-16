@@ -2,3 +2,32 @@
 *.db
 *.db-journal
 .DS_Store
+
+# Sensitive files
+config.toml
+*.key
+*.pem
+*.env
+.env.*
+**/secrets/
+**/.zeroclaw/
+daemon_state.json
+
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Backup files
+*.backup
+*.bak
+
+# Build artifacts
+*.deb
+*.rpm
+
+# Debug and test files
+debug_tools.sh
+test_reminders.md

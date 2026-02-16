@@ -41,6 +41,8 @@ pub struct AppState {
     pub webhook_secret: Option<Arc<str>>,
     pub pairing: Arc<PairingGuard>,
     pub whatsapp: Option<Arc<WhatsAppChannel>>,
+    pub workspace_dir: std::path::PathBuf,
+    pub tool_executor: crate::tools::ToolExecutor,
 }
 
 /// Run the HTTP gateway using axum with proper HTTP/1.1 compliance.
@@ -124,13 +126,15 @@ pub async fn run_gateway(host: &str, port: u16, config: Config) -> Result<()> {
     if let Some(ref url) = tunnel_url {
         println!("  🌐 Public URL: {url}");
     }
-    println!("  POST /pair      — pair a new client (X-Pairing-Code header)");
-    println!("  POST /webhook   — {{\"message\": \"your prompt\"}}");
+    println!("  POST /pair        — pair a new client (X-Pairing-Code header)");
+    println!("  POST /webhook     — {{\"message\": \"your prompt\"}}");
     if whatsapp_channel.is_some() {
-        println!("  GET  /whatsapp  — Meta webhook verification");
-        println!("  POST /whatsapp  — WhatsApp message webhook");
+        println!("  GET  /whatsapp    — Meta webhook verification");
+        println!("  POST /whatsapp    — WhatsApp message webhook");
     }
-    println!("  GET  /health    — health check");
+    println!("  POST /send        — send message to channel (for scheduled tasks)");
+    println!("  POST /agent-task  — execute complex agent task (for scheduled work)");
+    println!("  GET  /health      — health check");
     if let Some(code) = pairing.pairing_code() {
         println!();
         println!("  🔐 PAIRING REQUIRED — use this one-time code:");
@@ -150,6 +154,19 @@ pub async fn run_gateway(host: &str, port: u16, config: Config) -> Result<()> {
 
     crate::health::mark_component_ok("gateway");
 
+    // ── Tools (including memory tools) ────────────────────────────
+    let security = Arc::new(crate::security::SecurityPolicy::from_config(
+        &config.autonomy,
+        &config.workspace_dir,
+    ));
+    let composio_key = if config.composio.enabled {
+        config.composio.api_key.as_deref()
+    } else {
+        None
+    };
+    let tools = crate::tools::all_tools(&security, mem.clone(), composio_key, &config.browser, &config.http_tool, &config);
+    let tool_executor = crate::tools::ToolExecutor::new(tools, security.clone());
+
     // Build shared state
     let state = AppState {
         provider,
@@ -160,6 +177,8 @@ pub async fn run_gateway(host: &str, port: u16, config: Config) -> Result<()> {
         webhook_secret,
         pairing,
         whatsapp: whatsapp_channel,
+        workspace_dir: config.workspace_dir.clone(),
+        tool_executor,
     };
 
     // Build router with middleware
@@ -171,6 +190,8 @@ pub async fn run_gateway(host: &str, port: u16, config: Config) -> Result<()> {
         .route("/webhook", post(handle_webhook))
         .route("/whatsapp", get(handle_whatsapp_verify))
         .route("/whatsapp", post(handle_whatsapp_message))
+        .route("/send", post(handle_send))
+        .route("/agent-task", post(handle_agent_task))
         .with_state(state)
         .layer(RequestBodyLimitLayer::new(MAX_BODY_SIZE));
 
@@ -351,7 +372,6 @@ async fn handle_whatsapp_message(State(state): State<AppState>, body: Bytes) -> 
             Json(serde_json::json!({"error": "WhatsApp not configured"})),
         );
     };
-
     // Parse JSON body
     let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&body) else {
         return (
@@ -359,14 +379,36 @@ async fn handle_whatsapp_message(State(state): State<AppState>, body: Bytes) -> 
             Json(serde_json::json!({"error": "Invalid JSON payload"})),
         );
     };
-
     // Parse messages from the webhook payload
     let messages = wa.parse_webhook_payload(&payload);
-
     if messages.is_empty() {
         // Acknowledge the webhook even if no messages (could be status updates)
         return (StatusCode::OK, Json(serde_json::json!({"status": "ok"})));
     }
+
+    // Load skills from workspace
+    let skills = crate::skills::load_skills(&state.workspace_dir);
+
+    // Build tool descriptions for system prompt
+    let tool_descs: Vec<(&str, &str)> = state
+        .tool_executor
+        .get_tool_specs()
+        .iter()
+        .map(|spec| (spec.name.as_str(), spec.description.as_str()))
+        .collect();
+
+    tracing::info!("Building system prompt with {} tools", tool_descs.len());
+    for (name, _) in &tool_descs {
+        tracing::debug!("  System prompt includes tool: {}", name);
+    }
+
+    // Build base system prompt with workspace files, tools, and skills
+    let base_system_prompt = crate::channels::build_system_prompt(
+        &state.workspace_dir,
+        &state.model,
+        &tool_descs,  // ✅ Tools available for direct calling
+        &skills,      // ✅ Skills enabled - agent discovers tools via skill files
+    );
 
     // Process each message
     for msg in &messages {
@@ -379,8 +421,7 @@ async fn handle_whatsapp_message(State(state): State<AppState>, body: Bytes) -> 
                 msg.content.clone()
             }
         );
-
-        // Auto-save to memory
+        // Auto-save incoming message to memory
         if state.auto_save {
             let _ = state
                 .mem
@@ -392,13 +433,40 @@ async fn handle_whatsapp_message(State(state): State<AppState>, body: Bytes) -> 
                 .await;
         }
 
-        // Call the LLM
-        match state
-            .provider
-            .chat(&msg.content, &state.model, state.temperature)
-            .await
-        {
+        // Create tool-aware agent (agent can use memory_recall, skills, etc.)
+        let agent = crate::agent::ToolAwareAgent::new(
+            state.provider.clone(),
+            state.tool_executor.clone(),
+            10,  // Max iterations
+        );
+
+        // Enhance system prompt with channel context for this specific message
+        // This allows the agent to know who it's talking to when creating reminders
+        let enhanced_system_prompt = format!(
+            "{}\n\n## Current Conversation Context\n\n\
+            You are currently responding to a message from **{}** via **WhatsApp**.\n\
+            When creating reminders or scheduled tasks, use these details:\n\
+            - Channel: `whatsapp`\n\
+            - Recipient: `{}`\n\n\
+            The user expects reminders and scheduled tasks to be delivered back to them via WhatsApp.",
+            base_system_prompt, msg.sender, msg.sender
+        );
+
+        // Agent can now recall conversation context using memory_recall tool!
+        match agent.run(&msg.content, &enhanced_system_prompt, &state.model, state.temperature).await {
             Ok(response) => {
+                // Save assistant response to memory for context
+                if state.auto_save {
+                    let _ = state
+                        .mem
+                        .store(
+                            &format!("whatsapp_{}_assistant", msg.sender),
+                            &response,
+                            MemoryCategory::Conversation,
+                        )
+                        .await;
+                }
+
                 // Send reply via WhatsApp
                 if let Err(e) = wa.send(&response, &msg.sender).await {
                     tracing::error!("Failed to send WhatsApp reply: {e}");
@@ -410,9 +478,205 @@ async fn handle_whatsapp_message(State(state): State<AppState>, body: Bytes) -> 
             }
         }
     }
-
     // Acknowledge the webhook
     (StatusCode::OK, Json(serde_json::json!({"status": "ok"})))
+}
+
+/// Send message request body
+#[derive(serde::Deserialize)]
+pub struct SendMessageRequest {
+    pub channel: String,
+    pub to: String,
+    pub message: String,
+}
+
+/// POST /send — send a message to a specific channel/recipient
+/// Used by scheduled tasks to deliver reminders and results
+async fn handle_send(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<SendMessageRequest>, axum::extract::rejection::JsonRejection>,
+) -> impl IntoResponse {
+    // ── Bearer token auth (pairing) ──
+    // NOTE: Allow internal scheduler requests without auth (they come from localhost)
+    // Check for X-Internal-Secret header that scheduler adds
+    let is_internal = headers
+        .get("X-Internal-Secret")
+        .and_then(|v| v.to_str().ok())
+        == Some("zeroclaw-internal");
+
+    if state.pairing.require_pairing() && !is_internal {
+        let auth = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let token = auth.strip_prefix("Bearer ").unwrap_or("");
+        if !state.pairing.is_authenticated(token) {
+            tracing::warn!("/send: rejected — not paired / invalid bearer token");
+            let err = serde_json::json!({
+                "error": "Unauthorized — pair first via POST /pair, then send Authorization: Bearer <token>"
+            });
+            return (StatusCode::UNAUTHORIZED, Json(err));
+        }
+    }
+
+    // ── Parse body ──
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => {
+            let err = serde_json::json!({
+                "error": format!("Invalid JSON: {e}. Expected: {{\"channel\": \"whatsapp\", \"to\": \"+123\", \"message\": \"...\"}}")
+            });
+            return (StatusCode::BAD_REQUEST, Json(err));
+        }
+    };
+
+    // ── Send via appropriate channel ──
+    match req.channel.as_str() {
+        "whatsapp" => {
+            if let Some(ref wa) = state.whatsapp {
+                match wa.send(&req.message, &req.to).await {
+                    Ok(()) => {
+                        tracing::info!("Sent message to {} via WhatsApp", req.to);
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!({"status": "ok", "channel": "whatsapp"})),
+                        )
+                    }
+                    Err(e) => {
+                        tracing::error!("Failed to send WhatsApp message: {e}");
+                        let err = serde_json::json!({"error": format!("WhatsApp send failed: {e}")});
+                        (StatusCode::INTERNAL_SERVER_ERROR, Json(err))
+                    }
+                }
+            } else {
+                let err = serde_json::json!({"error": "WhatsApp channel not configured"});
+                (StatusCode::NOT_FOUND, Json(err))
+            }
+        }
+        _ => {
+            let err = serde_json::json!({
+                "error": format!("Unsupported channel: {}. Currently only 'whatsapp' is supported.", req.channel)
+            });
+            (StatusCode::BAD_REQUEST, Json(err))
+        }
+    }
+}
+
+/// Agent task request body
+#[derive(serde::Deserialize)]
+pub struct AgentTaskRequest {
+    pub prompt: String,
+    pub channel: String,
+    pub to: String,
+}
+
+/// POST /agent-task — execute a complex task with full agent capabilities
+/// Used by scheduled tasks for complex work (weather checks, API calls, etc.)
+async fn handle_agent_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<AgentTaskRequest>, axum::extract::rejection::JsonRejection>,
+) -> impl IntoResponse {
+    // ── Bearer token auth (pairing) ──
+    // NOTE: Allow internal scheduler requests without auth
+    let is_internal = headers
+        .get("X-Internal-Secret")
+        .and_then(|v| v.to_str().ok())
+        == Some("zeroclaw-internal");
+
+    if state.pairing.require_pairing() && !is_internal {
+        let auth = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let token = auth.strip_prefix("Bearer ").unwrap_or("");
+        if !state.pairing.is_authenticated(token) {
+            tracing::warn!("/agent-task: rejected — not paired / invalid bearer token");
+            let err = serde_json::json!({
+                "error": "Unauthorized — pair first via POST /pair, then send Authorization: Bearer <token>"
+            });
+            return (StatusCode::UNAUTHORIZED, Json(err));
+        }
+    }
+
+    // ── Parse body ──
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => {
+            let err = serde_json::json!({
+                "error": format!("Invalid JSON: {e}. Expected: {{\"prompt\": \"...\", \"channel\": \"whatsapp\", \"to\": \"+123\"}}")
+            });
+            return (StatusCode::BAD_REQUEST, Json(err));
+        }
+    };
+
+    tracing::info!("Agent task started: {} -> {}", req.channel, req.to);
+
+    // ── Load skills and build system prompt ──
+    let skills = crate::skills::load_skills(&state.workspace_dir);
+    let system_prompt = crate::channels::build_system_prompt(
+        &state.workspace_dir,
+        &state.model,
+        &[],
+        &skills,
+    );
+
+    // ── Create agent with full tool access ──
+    let agent = crate::agent::ToolAwareAgent::new(
+        state.provider.clone(),
+        state.tool_executor.clone(),
+        10,
+    );
+
+    // ── Run the agent task ──
+    match agent
+        .run(&req.prompt, &system_prompt, &state.model, state.temperature)
+        .await
+    {
+        Ok(response) => {
+            tracing::info!("Agent task completed: {}", if response.len() > 100 {
+                format!("{}...", &response[..100])
+            } else {
+                response.clone()
+            });
+
+            // ── Send result via appropriate channel ──
+            let send_result = match req.channel.as_str() {
+                "whatsapp" => {
+                    if let Some(ref wa) = state.whatsapp {
+                        wa.send(&response, &req.to).await
+                    } else {
+                        Err(anyhow::anyhow!("WhatsApp channel not configured"))
+                    }
+                }
+                _ => Err(anyhow::anyhow!("Unsupported channel: {}", req.channel)),
+            };
+
+            match send_result {
+                Ok(()) => (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "status": "ok",
+                        "message": "Agent task completed and result delivered"
+                    })),
+                ),
+                Err(e) => {
+                    tracing::error!("Failed to deliver agent task result: {e}");
+                    let err = serde_json::json!({
+                        "error": format!("Agent completed but delivery failed: {e}"),
+                        "response": response
+                    });
+                    (StatusCode::INTERNAL_SERVER_ERROR, Json(err))
+                }
+            }
+        }
+        Err(e) => {
+            tracing::error!("Agent task failed: {e}");
+            let err = serde_json::json!({"error": format!("Agent task failed: {e}")});
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(err))
+        }
+    }
 }
 
 #[cfg(test)]

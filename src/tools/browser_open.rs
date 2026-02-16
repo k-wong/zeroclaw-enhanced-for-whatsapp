@@ -35,7 +35,7 @@ impl BrowserOpenTool {
 
         if self.allowed_domains.is_empty() {
             anyhow::bail!(
-                "Browser tool is enabled but no allowed_domains are configured. Add [browser].allowed_domains in config.toml"
+                "Browser tool is enabled but no allowed_domains are configured. Add [browser].allowed_domains in config.toml (use [\"*\"] to allow all domains)"
             );
         }
 
@@ -261,6 +261,11 @@ fn extract_host(url: &str) -> anyhow::Result<String> {
 }
 
 fn host_matches_allowlist(host: &str, allowed_domains: &[String]) -> bool {
+    // Check for wildcard - "*" means allow all domains
+    if allowed_domains.iter().any(|d| d == "*") {
+        return true;
+    }
+
     allowed_domains.iter().any(|domain| {
         host == domain
             || host

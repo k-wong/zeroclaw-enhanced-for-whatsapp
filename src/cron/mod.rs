@@ -18,50 +18,7 @@ pub struct CronJob {
     pub last_status: Option<String>,
 }
 
-pub fn handle_command(command: super::CronCommands, config: Config) -> Result<()> {
-    match command {
-        super::CronCommands::List => {
-            let jobs = list_jobs(&config)?;
-            if jobs.is_empty() {
-                println!("No scheduled tasks yet.");
-                println!("\nUsage:");
-                println!("  zeroclaw cron add '0 9 * * *' 'agent -m \"Good morning!\"'");
-                return Ok(());
-            }
-
-            println!("🕒 Scheduled jobs ({}):", jobs.len());
-            for job in jobs {
-                let last_run = job
-                    .last_run
-                    .map(|d| d.to_rfc3339())
-                    .unwrap_or_else(|| "never".into());
-                let last_status = job.last_status.unwrap_or_else(|| "n/a".into());
-                println!(
-                    "- {} | {} | next={} | last={} ({})\n    cmd: {}",
-                    job.id,
-                    job.expression,
-                    job.next_run.to_rfc3339(),
-                    last_run,
-                    last_status,
-                    job.command
-                );
-            }
-            Ok(())
-        }
-        super::CronCommands::Add {
-            expression,
-            command,
-        } => {
-            let job = add_job(&config, &expression, &command)?;
-            println!("✅ Added cron job {}", job.id);
-            println!("  Expr: {}", job.expression);
-            println!("  Next: {}", job.next_run.to_rfc3339());
-            println!("  Cmd : {}", job.command);
-            Ok(())
-        }
-        super::CronCommands::Remove { id } => remove_job(&config, &id),
-    }
-}
+// Note: handle_command is defined in main.rs since it depends on CronCommands CLI enum
 
 pub fn add_job(config: &Config, expression: &str, command: &str) -> Result<CronJob> {
     let now = Utc::now();

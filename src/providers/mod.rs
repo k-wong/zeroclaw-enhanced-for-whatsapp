@@ -1,11 +1,15 @@
 pub mod anthropic;
 pub mod compatible;
+pub mod messages;
 pub mod ollama;
 pub mod openai;
 pub mod openrouter;
 pub mod reliable;
+pub mod tool_formats;
 pub mod traits;
 
+pub use messages::{ChatResponse, Message, MessageContent, MessageRole, StopReason, ToolCall};
+pub use tool_formats::{ToolFormat, ToolFormatter};
 pub use traits::Provider;
 
 use compatible::{AuthStyle, OpenAiCompatibleProvider};

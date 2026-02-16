@@ -53,6 +53,9 @@ pub struct Config {
     pub browser: BrowserConfig,
 
     #[serde(default)]
+    pub http_tool: HttpToolConfig,
+
+    #[serde(default)]
     pub identity: IdentityConfig,
 }
 
@@ -168,6 +171,31 @@ pub struct BrowserConfig {
     /// Allowed domains for `browser_open` (exact or subdomain match)
     #[serde(default)]
     pub allowed_domains: Vec<String>,
+}
+
+// ── HTTP Tool (generic HTTP GET for APIs) ──────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HttpToolConfig {
+    /// Enable `http_get` tool for fetching data from web APIs
+    #[serde(default)]
+    pub enabled: bool,
+    /// Allowed domains (use ["*"] to allow all public domains)
+    #[serde(default)]
+    pub allowed_domains: Vec<String>,
+    /// Allow HTTP URLs (default: false, only HTTPS)
+    #[serde(default)]
+    pub allow_http: bool,
+}
+
+impl Default for HttpToolConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            allowed_domains: vec![],
+            allow_http: false,
+        }
+    }
 }
 
 // ── Memory ───────────────────────────────────────────────────
@@ -617,6 +645,7 @@ impl Default for Config {
             composio: ComposioConfig::default(),
             secrets: SecretsConfig::default(),
             browser: BrowserConfig::default(),
+            http_tool: HttpToolConfig::default(),
             identity: IdentityConfig::default(),
         }
     }
@@ -773,6 +802,7 @@ mod tests {
             composio: ComposioConfig::default(),
             secrets: SecretsConfig::default(),
             browser: BrowserConfig::default(),
+            http_tool: HttpToolConfig::default(),
             identity: IdentityConfig::default(),
         };
 
@@ -843,6 +873,7 @@ default_temperature = 0.7
             composio: ComposioConfig::default(),
             secrets: SecretsConfig::default(),
             browser: BrowserConfig::default(),
+            http_tool: HttpToolConfig::default(),
             identity: IdentityConfig::default(),
         };
 
